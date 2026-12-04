@@ -1,0 +1,40 @@
+name: 月替えの自動更新
+on:
+  schedule:
+    - cron: '10 15 * * *'   # 毎日 0:10（日本時間）。同じ月なら何もしない
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: roll-month
+env:
+  TZ: Asia/Tokyo
+jobs:
+  roll:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 月を合わせる
+        run: python3 _auto/roll-month.py
+      - name: HPの月表記を検査（落ちたら公開しない）
+        run: python3 _auto/test-hp-month.py index.html
+      - name: 公開
+        id: push
+        run: |
+          if git diff --quiet; then echo "changed=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git config user.name "tokowaka-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html sitemap.xml campaign-*.html staff-guide-*.html
+          git commit -m "auto: $(date +%Y年%-m月)の表記に更新"
+          git push
+          echo "changed=1" >> "$GITHUB_OUTPUT"
+      - name: 本番に出たか確かめる（出なければ失敗にしてメールで知らせる）
+        if: steps.push.outputs.changed == '1'
+        run: |
+          M=$(date +%-m); YM=$(date +%Y%m)
+          for i in $(seq 1 45); do
+            if curl -fsS "https://tokowaka-gym.com/?t=$i" | grep -q "${M}月のご入会" && \
+               curl -fsS "https://tokowaka-gym.com/campaign-${YM}.html" | grep -q "${M}月ご入会"; then
+              echo "本番に出ました"; exit 0; fi
+            sleep 20
+          done
+          echo "15分たっても本番に出ていません"; exit 1
