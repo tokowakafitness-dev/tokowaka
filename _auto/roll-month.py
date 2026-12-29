@@ -15,7 +15,7 @@
   python3 _auto/roll-month.py            今月に合わせる
   python3 _auto/roll-month.py 202701     月を指定（確認用）
 """
-import sys, os, re, calendar, datetime
+import sys, os, re, calendar, datetime, json
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 AUTO = os.path.dirname(os.path.abspath(__file__))
@@ -50,6 +50,38 @@ def roll_index(s, y, m, last):
         s = re.sub(pat, rep, s)
     return s
 
+def pick_base(name, ym):
+    """campaign-base-YYYYMM.html のうち、対象月までに効いている一番新しい版を使う。
+    無ければ campaign-base.html。条件を変える月の版を先に置いておけば、その月から切り替わる"""
+    stem = name[:-5]
+    vers = sorted(f for f in os.listdir(AUTO)
+                  if re.fullmatch(re.escape(stem) + r'-(20\d{4})\.html', f) and f[-11:-5] <= ym)
+    return vers[-1] if vers else name
+
+def scheduled_edits(y, m):
+    """hp-edit-YYYYMM.json（対象月までに効くもの）の書き換えを返す。
+    old が想定件数あれば置き換え、old が無く new があれば済み、それ以外は止める"""
+    ym = f'{y}{m:02d}'
+    out = []
+    for f in sorted(os.listdir(AUTO)):
+        mm = re.fullmatch(r'hp-edit-(20\d{4})\.json', f)
+        if mm and mm.group(1) <= ym:
+            out += json.load(open(os.path.join(AUTO, f), encoding='utf-8'))['edits']
+    return out
+
+def apply_edits(path, s, edits):
+    for e in edits:
+        if e['file'] != path:
+            continue
+        c = s.count(e['old'])
+        if c == e['n']:
+            s = s.replace(e['old'], e['new'])
+        elif c == 0 and e['new'] in s:
+            pass
+        else:
+            sys.exit(f'止めました: {path} の予約の書き換え「{e["old"][:30]}…」が{c}件（想定{e["n"]}件）')
+    return s
+
 def build_campaign(y, m, last):
     ym = f'{y}{m:02d}'
     vals = {'{{Y}}': str(y), '{{M}}': str(m), '{{YM}}': ym, '{{D1}}': '1', '{{D2}}': str(last),
@@ -57,7 +89,7 @@ def build_campaign(y, m, last):
     out = []
     for base, dst in [('campaign-base.html', f'campaign-{ym}.html'),
                       ('staff-guide-base.html', f'staff-guide-{ym}.html')]:
-        s = open(os.path.join(AUTO, base), encoding='utf-8').read()
+        s = open(os.path.join(AUTO, pick_base(base, ym)), encoding='utf-8').read()
         for k, v in vals.items():
             s = s.replace(k, v)
         if re.search(r'\{\{[A-Z0-9]+\}\}', s):
@@ -74,7 +106,7 @@ def main():
     y, m = target()
     last = calendar.monthrange(y, m)[1]
     idx = rd('index.html')
-    want = {'index.html': roll_index(idx, y, m, last)}
+    want = {'index.html': roll_index(apply_edits('index.html', idx, scheduled_edits(y, m)), y, m, last)}
     for dst, s in build_campaign(y, m, last):
         want[dst] = s
     if want['index.html'] != idx:
